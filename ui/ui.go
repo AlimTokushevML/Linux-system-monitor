@@ -1,5 +1,6 @@
 // Package ui is the terminal interface: gauges for CPU/RAM and a process table
-// with CPU, RAM and network columns that can be sorted either way.
+// with CPU, RAM and network columns that can be sorted either way, and a
+// connections view showing which process talks to which address.
 // It only reads data through the api package.
 package ui
 
@@ -56,11 +57,44 @@ type Model struct {
 	snap          *api.Snapshot
 	sortBy        api.ResourceType
 	desc          bool // true: highest first
+	netView       bool // connections table instead of processes
+	connSort      api.ResourceType
+	connDesc      bool
 	width, height int
 	ready         bool
 }
 
-func New() Model { return Model{sortBy: api.CPU, desc: true} }
+func New() Model {
+	return Model{sortBy: api.CPU, desc: true, connSort: api.NETDown, connDesc: true}
+}
+
+// connKey handles the sort keys of the connections view.
+func (m Model) connKey(key string) Model {
+	rt := m.connSort
+	switch key {
+	case "d":
+		rt = api.NETDown
+	case "u":
+		rt = api.NETUp
+	case "tab", "shift+tab":
+		if rt == api.NETDown {
+			rt = api.NETUp
+		} else {
+			rt = api.NETDown
+		}
+	case "r":
+		m.connDesc = !m.connDesc
+		return m
+	default:
+		return m
+	}
+	if rt == m.connSort {
+		m.connDesc = !m.connDesc
+	} else {
+		m.connSort, m.connDesc = rt, true
+	}
+	return m
+}
 
 // sortOn sorts by rt. Choosing the column that is already active flips the
 // direction instead.
@@ -110,6 +144,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "n":
+			m.netView = !m.netView
+			return m, nil
+		}
+		if m.netView {
+			return m.connKey(msg.String()), nil
+		}
+		switch msg.String() {
 		case "tab":
 			m = m.cycleSort(1)
 		case "shift+tab":
@@ -145,9 +187,15 @@ func (m Model) View() string {
 	fmt.Fprintf(&b, "%s%s%s\n\n", labelStyle.Render("RAM"), gauge(m.snap.RAMUsedPercent, barW),
 		helpStyle.Render(fmt.Sprintf("  %s free", api.FormatRAM(free))))
 
-	b.WriteString(m.table())
-	fmt.Fprintf(&b, "\n%s\n",
-		helpStyle.Render("sort: c cpu  m ram  d down  u up (again = reverse)  tab next  r reverse  q quit"))
+	if m.snap.NetWarning != "" {
+		fmt.Fprintf(&b, "%s\n", warnStyle.Render(m.snap.NetWarning))
+	}
+	table, help := m.table(), "sort: c m d u (again = reverse)  tab next  r reverse  n connections  q quit"
+	if m.netView {
+		table, help = m.connTable(), "sort: d down  u up (again = reverse)  r reverse  n processes  q quit"
+	}
+	b.WriteString(table)
+	fmt.Fprintf(&b, "\n%s\n", helpStyle.Render(help))
 	return b.String()
 }
 
@@ -185,6 +233,49 @@ func (m Model) table() string {
 	return b.String()
 }
 
+// connTable lists who downloads from / uploads to where.
+func (m Model) connTable() string {
+	const protoWidth, maxRemote = 5, 47 // 47 fits "[full IPv6]:port"
+	width := m.width
+	if width == 0 {
+		width = 100
+	}
+	flex := width - pidWidth - protoWidth - 2*numWidth - 5 // 5 separators
+	nameW := min(maxName, max(minName, flex/3))
+	remoteW := min(maxRemote, max(21, flex-nameW))
+
+	down, up := "DOWN", "UP"
+	arrow := " ▲"
+	if m.connDesc {
+		arrow = " ▼"
+	}
+	if m.connSort == api.NETDown {
+		down += arrow
+	} else {
+		up += arrow
+	}
+
+	header := fmt.Sprintf("%-*s %-*s %-*s %-*s %*s %*s", pidWidth, "PID", nameW, "NAME",
+		protoWidth, "PROTO", remoteW, "REMOTE", numWidth, down, numWidth, up)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", headerStyle.Render(header))
+
+	conns := m.snap.SortedConnections(m.connSort, m.connDesc)
+	for _, c := range conns[:min(tableRows, len(conns))] {
+		remote := c.Remote
+		if remote == "" {
+			remote = "(various)"
+		}
+		fmt.Fprintf(&b, "%-*d %-*s %-*s %-*s %*s %*s\n", pidWidth, c.PID, nameW, truncate(c.Process, nameW),
+			protoWidth, c.Proto, remoteW, truncateMiddle(remote, remoteW),
+			numWidth, api.FormatRate(c.Down), numWidth, api.FormatRate(c.Up))
+	}
+	if len(conns) == 0 {
+		b.WriteString("no connections visible\n")
+	}
+	return b.String()
+}
+
 // gauge renders a percent bar coloured by load.
 func gauge(percent float64, width int) string {
 	percent = min(max(percent, 0), 100)
@@ -206,4 +297,14 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// truncateMiddle keeps both ends, so an address doesn't lose its port.
+func truncateMiddle(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	head := (n - 1) / 2
+	return string(r[:head]) + "…" + string(r[len(r)-(n-1-head):])
 }
