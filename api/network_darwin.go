@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -14,19 +15,21 @@ import (
 
 var pidSuffix = regexp.MustCompile(`:(\d+)$`)
 
-func readNetSockets() ([]netSocket, error) {
+func readNetSockets() (socks []netSocket, warning string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 
 	defer cancel()
-	var socks []netSocket
 	for _, proto := range []string{"tcp", "udp"} {
 		out, err := exec.CommandContext(ctx, "netstat", "-anv", "-p", proto).Output()
 		if err != nil {
-			return nil, fmt.Errorf("netstat %s: %w", proto, err)
+			return nil, "", fmt.Errorf("netstat %s: %w", proto, err)
 		}
 		socks = append(socks, parseNetstat(string(out))...)
 	}
-	return socks, nil
+	if len(socks) == 0 {
+		warning = "netstat returned no sockets, network usage is unknown"
+	}
+	return socks, warning, nil
 }
 
 func parseNetstat(out string) []netSocket {
@@ -67,11 +70,23 @@ func parseNetstat(out string) []netSocket {
 		}
 
 		socks = append(socks, netSocket{
-			PID: pid,
-			Key: fmt.Sprintf("%s|%s|%s|%d", f[0], f[3], f[4], pid),
-			Rx:  rx,
-			Tx:  tx,
+			PID:    pid,
+			Key:    fmt.Sprintf("%s|%s|%s|%d", f[0], f[3], f[4], pid),
+			Rx:     rx,
+			Tx:     tx,
+			Proto:  strings.TrimRight(f[0], "46"),
+			Local:  darwinAddr(f[3]),
+			Remote: darwinAddr(f[4]),
 		})
 	}
 	return socks
+}
+
+// darwinAddr turns netstat's "10.0.0.2.443" into "10.0.0.2:443"; wildcards give "".
+func darwinAddr(s string) string {
+	i := strings.LastIndex(s, ".")
+	if i < 0 || s[:i] == "*" || s[i+1:] == "*" {
+		return ""
+	}
+	return net.JoinHostPort(s[:i], s[i+1:])
 }
