@@ -42,6 +42,8 @@ type Snapshot struct {
 	RAMUsedPercent float64
 	RAMTotal       float64
 	Processes      []ProcInfo
+	Connections    []Connection
+	NetWarning     string // what network data is missing, "" if nothing
 	Taken          time.Time
 }
 
@@ -69,8 +71,14 @@ func updateMonitor() error {
 		return err
 	}
 
-	if socks, err := readNetSockets(); err == nil {
-		usage := netTrack.update(socks, time.Now())
+	var conns []Connection
+	socks, warning, err := readNetSockets()
+	if err != nil {
+		warning = "network unavailable: " + err.Error()
+	} else {
+		var usage map[int]NetUsage
+		usage, conns = netTrack.update(socks, time.Now())
+		names := make(map[int]string, len(procs))
 		for i := range procs {
 			u := usage[procs[i].PID]
 			u.Available = true
@@ -78,6 +86,10 @@ func updateMonitor() error {
 			procs[i].Consumption[NET] = u.Down + u.Up
 			procs[i].Consumption[NETDown] = u.Down
 			procs[i].Consumption[NETUp] = u.Up
+			names[procs[i].PID] = procs[i].Name
+		}
+		for i := range conns {
+			conns[i].Process = names[conns[i].PID]
 		}
 	}
 
@@ -86,6 +98,8 @@ func updateMonitor() error {
 		RAMUsedPercent: vm.UsedPercent,
 		RAMTotal:       float64(vm.Total),
 		Processes:      procs,
+		Connections:    conns,
+		NetWarning:     warning,
 		Taken:          time.Now(),
 	})
 	return nil
@@ -137,4 +151,28 @@ func (s *Snapshot) Sorted(rt ResourceType, desc bool) []ProcInfo {
 func (s *Snapshot) Top(n int, rt ResourceType) []ProcInfo {
 	sorted := s.Sorted(rt, true)
 	return sorted[:max(0, min(n, len(sorted)))]
+}
+
+// SortedConnections orders connections by NETDown, NETUp or (for any other
+// value) their total, without modifying the snapshot.
+func (s *Snapshot) SortedConnections(rt ResourceType, desc bool) []Connection {
+	rate := func(c Connection) float64 {
+		switch rt {
+		case NETDown:
+			return c.Down
+		case NETUp:
+			return c.Up
+		}
+		return c.Down + c.Up
+	}
+	sorted := slices.Clone(s.Connections)
+	slices.SortFunc(sorted, func(a, b Connection) int {
+		byRate := cmp.Compare(rate(a), rate(b))
+		if desc {
+			byRate = -byRate
+		}
+		return cmp.Or(byRate, cmp.Compare(a.PID, b.PID), cmp.Compare(a.Proto, b.Proto),
+			cmp.Compare(a.Remote, b.Remote), cmp.Compare(a.Local, b.Local))
+	})
+	return sorted
 }
