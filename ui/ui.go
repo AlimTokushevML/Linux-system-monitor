@@ -2,7 +2,8 @@
 // process table and a connections view showing which process talks to which
 // address. It only reads data through the api package.
 //
-// ui.go holds the state and key handling, view.go does the drawing.
+// ui.go holds the state and key handling, view.go does the drawing and
+// search.go the filtering.
 package ui
 
 import (
@@ -46,7 +47,9 @@ type Model struct {
 	netView       bool // connections table instead of processes
 	connSort      api.ResourceType
 	connDesc      bool
-	offset        int // first visible table row
+	offset        int    // first visible table row
+	query         string // table filter, "" shows everything
+	searching     bool   // keys are typed into query
 	width, height int
 	ready         bool
 }
@@ -153,9 +156,9 @@ func (m Model) rowCount() int {
 	case m.snap == nil:
 		return 0
 	case m.netView:
-		return len(m.snap.Connections)
+		return len(m.connections())
 	}
-	return len(m.snap.Processes)
+	return len(m.processes())
 }
 
 func (m Model) scrollTo(offset int) Model {
@@ -175,9 +178,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.refresh()
 		return m.scrollTo(m.offset), tick()
 	case tea.KeyMsg:
+		if m.searching {
+			return m.searchKey(msg)
+		}
 		switch key := msg.String(); key {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "/":
+			m.searching = true
+		case "esc":
+			m.query, m.offset = "", 0
 		case "n":
 			m.netView, m.offset = !m.netView, 0
 		case "up", "k":

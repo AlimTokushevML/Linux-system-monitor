@@ -181,6 +181,12 @@ func (m Model) tabs() string {
 		return mutedStyle.Padding(0, 1).Render(title)
 	}
 	left := tab("Processes", !m.netView) + " " + tab("Connections", m.netView)
+	switch {
+	case m.searching:
+		left += color(accent).Bold(true).Render("  / ") + truncate(m.query, 24) + color(accent).Render("█")
+	case m.query != "":
+		left += mutedStyle.Render("  / ") + truncate(m.query, 24)
+	}
 
 	total, right := m.rowCount(), ""
 	if total > 0 {
@@ -276,10 +282,11 @@ func (m Model) processLines(inner int) []string {
 	}
 	lines := []string{row(head, inner, nil)}
 
+	procs := m.processes()
 	styles := map[api.ResourceType]lipgloss.Style{
 		api.CPU: plain, api.RAM: plain, api.NETDown: color(cyan), api.NETUp: color(pink),
 	}
-	for i, p := range window(m.snap.Sorted(m.sortBy, m.desc), m.offset, m.visibleRows()) {
+	for i, p := range window(procs, m.offset, m.visibleRows()) {
 		cells := []cell{
 			{strconv.Itoa(p.PID), pidWidth, false, mutedStyle},
 			{p.Name, nameW, false, plain},
@@ -295,6 +302,9 @@ func (m Model) processLines(inner int) []string {
 			cells = append(cells, value(p.FormatConsumption(c.rt), p.Consumption[c.rt], style))
 		}
 		lines = append(lines, row(cells, inner, background(m.offset+i)))
+	}
+	if len(procs) == 0 {
+		lines = append(lines, mutedStyle.Render("nothing matches"))
 	}
 	return lines
 }
@@ -321,7 +331,7 @@ func (m Model) connLines(inner int) []string {
 		title("UP", numWidth, true, m.connSort == api.NETUp, m.connDesc),
 	}, inner, nil)}
 
-	conns := m.snap.SortedConnections(m.connSort, m.connDesc)
+	conns := m.connections()
 	for i, c := range window(conns, m.offset, m.visibleRows()) {
 		remote := c.Remote
 		if remote == "" {
@@ -341,7 +351,11 @@ func (m Model) connLines(inner int) []string {
 		}, inner, background(m.offset+i)))
 	}
 	if len(conns) == 0 {
-		lines = append(lines, mutedStyle.Render("no connections visible"))
+		empty := "no connections visible"
+		if m.query != "" {
+			empty = "nothing matches"
+		}
+		lines = append(lines, mutedStyle.Render(empty))
 	}
 	return lines
 }
@@ -354,9 +368,17 @@ func (m Model) footer() string {
 	if m.netView {
 		view, sorts = "processes", "d u"
 	}
-	return clip(" "+strings.Join([]string{
-		hint("q", "quit"), hint("n", view), hint(sorts, "sort"), hint("r", "reverse"), hint("↑↓", "scroll"),
-	}, mutedStyle.Render("  ·  ")), m.width)
+	hints := []string{
+		hint("q", "quit"), hint("/", "search"), hint("n", view),
+		hint(sorts, "sort"), hint("r", "reverse"), hint("↑↓", "scroll"),
+	}
+	switch {
+	case m.searching:
+		hints = []string{hint("enter", "keep filter"), hint("esc", "clear"), hint("↑↓", "scroll")}
+	case m.query != "":
+		hints = append([]string{hint("esc", "clear filter")}, hints...)
+	}
+	return clip(" "+strings.Join(hints, mutedStyle.Render(" · ")), m.width)
 }
 
 // truncate shortens s to n terminal cells. Control characters are dropped, as
